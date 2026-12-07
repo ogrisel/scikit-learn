@@ -28,7 +28,7 @@ from sklearn.cluster import (
     SpectralCoclustering,
 )
 from sklearn.compose import ColumnTransformer
-from sklearn.covariance import GraphicalLasso, GraphicalLassoCV
+from sklearn.covariance import EmpiricalCovariance, GraphicalLasso, GraphicalLassoCV
 from sklearn.cross_decomposition import CCA, PLSSVD, PLSCanonical, PLSRegression
 from sklearn.decomposition import (
     NMF,
@@ -1018,6 +1018,13 @@ PER_ESTIMATOR_XFAIL_CHECKS: dict[type, dict[str, str]] = {
     DummyClassifier: {
         "check_methods_subset_invariance": "fails for the predict method",
         "check_methods_sample_order_invariance": "fails for the predict method",
+    },
+    EmpiricalCovariance: {
+        "check_array_api_input": (
+            "The NumPy code path of empirical_covariance always returns float64 "
+            "attributes (np.cov), while the array API code path preserves the dtype "
+            "of the input: this check fails with float32 inputs."
+        ),
     },
     FeatureUnion: {
         # Fails because StandardScaler, which gets wrapped by FeatureUnion, supports

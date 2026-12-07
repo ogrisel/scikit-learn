@@ -593,3 +593,56 @@ def test_covariance_array_api_compliance(
     check(
         name, estimator, array_namespace, device_name=device_name, dtype_name=dtype_name
     )
+
+
+@pytest.mark.parametrize(
+    "array_namespace, device_name, dtype_name",
+    yield_namespace_device_dtype_combinations(),
+)
+@pytest.mark.parametrize("assume_centered", [True, False])
+@pytest.mark.parametrize("store_precision", [True, False])
+def test_empirical_covariance_estimator_array_api(
+    array_namespace, device_name, dtype_name, assume_centered, store_precision
+):
+    """EmpiricalCovariance should give the same results with array API inputs."""
+    xp, device = _array_api_for_tests(array_namespace, device_name, dtype_name)
+
+    X_np = X.astype(dtype_name, copy=False)
+    X_xp = xp.asarray(X_np, device=device)
+    params = dict(assume_centered=assume_centered, store_precision=store_precision)
+
+    with config_context(array_api_dispatch=False):
+        cov_np = EmpiricalCovariance(**params).fit(X_np)
+        score_np = cov_np.score(X_np)
+        mahalanobis_np = cov_np.mahalanobis(X_np)
+
+    with config_context(array_api_dispatch=True):
+        cov_xp = EmpiricalCovariance(**params).fit(X_xp)
+        score_xp = cov_xp.score(X_xp)
+        mahalanobis_xp = cov_xp.mahalanobis(X_xp)
+        for name in ("location_", "covariance_"):
+            assert get_namespace(getattr(cov_xp, name))[0].__name__ == xp.__name__
+
+    atol = _atol_for_type(dtype_name)
+    for name in ("location_", "covariance_"):
+        assert_allclose(
+            getattr(cov_np, name),
+            move_to(getattr(cov_xp, name), xp=np, device="cpu"),
+            atol=atol,
+        )
+    if store_precision:
+        # The precision matrix is computed in float64 on the NumPy code path, while
+        # float32 inputs stay in float32 with array API: use a looser tolerance.
+        assert_allclose(
+            cov_np.precision_,
+            move_to(cov_xp.precision_, xp=np, device="cpu"),
+            rtol=1e-3 if dtype_name == "float32" else 1e-7,
+            atol=atol,
+        )
+    else:
+        assert cov_xp.precision_ is None
+    assert isinstance(score_xp, float)
+    assert_allclose(score_np, score_xp, atol=atol)
+    assert_allclose(
+        mahalanobis_np, move_to(mahalanobis_xp, xp=np, device="cpu"), atol=atol
+    )
