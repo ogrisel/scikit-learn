@@ -25,6 +25,12 @@ from sklearn.base import (
 )
 from sklearn.model_selection import cross_val_predict
 from sklearn.utils import check_random_state, get_tags
+from sklearn.utils._array_api import (
+    _max_precision_float_dtype,
+    get_namespace,
+    get_namespace_and_device,
+    move_to,
+)
 from sklearn.utils._param_validation import HasMethods, StrOptions
 from sklearn.utils._response import _get_response_values
 from sklearn.utils._sparse import _align_api_if_sparse
@@ -302,11 +308,16 @@ class _MultiOutputEstimator(MetaEstimatorMixin, BaseEstimator, metaclass=ABCMeta
             delayed(e.predict)(X) for e in self.estimators_
         )
 
+        xp, is_array_api = get_namespace(*y)
+        if is_array_api:
+            return xp.stack(y, axis=1)
         return np.asarray(y).T
 
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()
-        tags.input_tags.sparse = get_tags(self.estimator).input_tags.sparse
+        sub_estimator_tags = get_tags(self.estimator)
+        tags.input_tags.sparse = sub_estimator_tags.input_tags.sparse
+        tags.array_api_support = sub_estimator_tags.array_api_support
         tags.target_tags.single_output = False
         tags.target_tags.multi_output = True
         return tags
@@ -588,7 +599,12 @@ class MultiOutputClassifier(ClassifierMixin, _MultiOutputEstimator):
                 " score {1} should be same".format(n_outputs_, y.shape[1])
             )
         y_pred = self.predict(X)
-        return np.mean(np.all(y == y_pred, axis=1))
+        xp, is_array_api, device = get_namespace_and_device(y_pred)
+        if is_array_api:
+            y = move_to(y, xp=xp, device=device)
+            float_dtype = _max_precision_float_dtype(xp, device)
+            return float(xp.mean(xp.astype(xp.all(y == y_pred, axis=1), float_dtype)))
+        return float(np.mean(np.all(y == y_pred, axis=1)))
 
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()

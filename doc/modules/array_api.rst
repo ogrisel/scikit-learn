@@ -196,6 +196,8 @@ base estimator also does:
 - :class:`model_selection.RandomizedSearchCV`
 - :class:`model_selection.HalvingGridSearchCV`
 - :class:`model_selection.HalvingRandomSearchCV`
+- :class:`multioutput.MultiOutputClassifier`
+- :class:`multioutput.MultiOutputRegressor`
 
 Metrics
 -------

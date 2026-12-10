@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from joblib import cpu_count
 
-from sklearn import datasets
+from sklearn import config_context, datasets
 from sklearn.base import ClassifierMixin, clone
 from sklearn.datasets import (
     load_linnerud,
@@ -41,8 +41,17 @@ from sklearn.multioutput import (
 from sklearn.pipeline import make_pipeline
 from sklearn.svm import LinearSVC
 from sklearn.tree import DecisionTreeClassifier
-from sklearn.utils import shuffle
+from sklearn.utils import get_tags, shuffle
+from sklearn.utils._array_api import (
+    _atol_for_type,
+    array_device,
+    get_namespace,
+    move_to,
+    yield_namespace_device_dtype_combinations,
+)
 from sklearn.utils._testing import (
+    _array_api_for_tests,
+    assert_allclose,
     assert_almost_equal,
     assert_array_almost_equal,
     assert_array_equal,
@@ -870,3 +879,62 @@ def test_multioutput_regressor_has_partial_fit():
     msg = "This 'MultiOutputRegressor' has no attribute 'partial_fit'"
     with pytest.raises(AttributeError, match=msg):
         getattr(est, "partial_fit")
+
+
+@pytest.mark.parametrize(
+    "array_namespace, device_name, dtype_name",
+    yield_namespace_device_dtype_combinations(),
+)
+@pytest.mark.parametrize(
+    "Estimator, base_estimator, is_clf",
+    [
+        (MultiOutputRegressor, Ridge(), False),
+        (MultiOutputClassifier, LogisticRegression(), True),
+    ],
+)
+def test_multioutput_array_api(
+    Estimator, base_estimator, is_clf, array_namespace, device_name, dtype_name
+):
+    """Check MultiOutputRegressor and MultiOutputClassifier with array API inputs."""
+    xp, device = _array_api_for_tests(array_namespace, device_name, dtype_name)
+    rng = np.random.RandomState(0)
+    X_np = rng.randn(40, 5).astype(dtype_name)
+    if is_clf:
+        y_np = rng.randint(0, 2, size=(40, 2))
+    else:
+        y_np = rng.randn(40, 2).astype(dtype_name)
+
+    X_xp = xp.asarray(X_np, device=device)
+    y_xp = xp.asarray(y_np, device=device)
+
+    est = Estimator(base_estimator)
+    assert get_tags(est).array_api_support is True
+
+    est_np = clone(est).fit(X_np, y_np)
+    y_pred_np = est_np.predict(X_np)
+    score_np = est_np.score(X_np, y_np)
+
+    with config_context(array_api_dispatch=True):
+        est_xp = clone(est).fit(X_xp, y_xp)
+        y_pred_xp = est_xp.predict(X_xp)
+        score_xp = est_xp.score(X_xp, y_xp)
+        assert get_namespace(y_pred_xp)[0].__name__ == xp.__name__
+        assert array_device(y_pred_xp) == array_device(X_xp)
+
+    atol = _atol_for_type(dtype_name)
+    assert_allclose(y_pred_np, move_to(y_pred_xp, xp=np, device="cpu"), atol=atol)
+    assert isinstance(score_xp, float)
+    assert_allclose(score_np, score_xp, atol=atol)
+
+
+def test_multioutput_array_api_support_tag():
+    """Check that array_api_support reflects the wrapped estimator."""
+    assert get_tags(MultiOutputRegressor(Ridge())).array_api_support is True
+    assert get_tags(MultiOutputRegressor(LinearRegression())).array_api_support is False
+    assert (
+        get_tags(MultiOutputClassifier(LogisticRegression())).array_api_support is True
+    )
+    assert (
+        get_tags(MultiOutputClassifier(RandomForestClassifier())).array_api_support
+        is False
+    )

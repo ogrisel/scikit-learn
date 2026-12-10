@@ -1206,6 +1206,12 @@ PER_ESTIMATOR_XFAIL_CHECKS: dict[type, dict[str, str]] = {
             "sample_weight is not equivalent to removing/repeating samples."
         ),
     },
+    MultiOutputRegressor: {
+        # The namespace error is raised by the inner estimator and is not
+        # rewritten to mention MultiOutputRegressor. This xfail can be removed
+        # once #35674 is merged.
+        "check_array_api_same_namespace": "check_same_namespace not yet added",
+    },
     Normalizer: {
         "check_array_api_same_namespace": "check_same_namespace not yet added",
     },
