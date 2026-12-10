@@ -983,9 +983,8 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
             self._update_fitted_transformers([])
             # All transformers are None
             xp, is_array_api, device = get_namespace_and_device(X)
-            if is_array_api:
-                return xp.zeros((n_samples, 0), dtype=X.dtype, device=device)
-            return np.zeros((n_samples, 0))
+            dtype = X.dtype if is_array_api else None
+            return xp.zeros((n_samples, 0), dtype=dtype, device=device)
 
         Xs, transformers = zip(*result)
 
@@ -1083,9 +1082,8 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
         if not Xs:
             # All transformers are None
             xp, is_array_api, device = get_namespace_and_device(X)
-            if is_array_api:
-                return xp.zeros((n_samples, 0), dtype=X.dtype, device=device)
-            return np.zeros((n_samples, 0))
+            dtype = X.dtype if is_array_api else None
+            return xp.zeros((n_samples, 0), dtype=dtype, device=device)
 
         return self._hstack(list(Xs), n_samples=n_samples)
 
