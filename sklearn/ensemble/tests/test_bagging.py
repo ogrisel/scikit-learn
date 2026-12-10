@@ -28,7 +28,7 @@ from sklearn.ensemble import (
     RandomForestRegressor,
 )
 from sklearn.feature_selection import SelectKBest
-from sklearn.linear_model import LogisticRegression, Perceptron
+from sklearn.linear_model import LogisticRegression, Perceptron, Ridge, RidgeClassifier
 from sklearn.model_selection import GridSearchCV, ParameterGrid, train_test_split
 from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
 from sklearn.pipeline import make_pipeline
@@ -43,8 +43,16 @@ from sklearn.tests.metadata_routing_common import (
     check_recorded_metadata,
 )
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
-from sklearn.utils import check_random_state
+from sklearn.utils import check_random_state, get_tags
+from sklearn.utils._array_api import (
+    _atol_for_type,
+    array_device,
+    get_namespace,
+    move_to,
+    yield_namespace_device_dtype_combinations,
+)
 from sklearn.utils._testing import (
+    _array_api_for_tests,
     assert_allclose,
     assert_array_almost_equal,
     assert_array_equal,
@@ -1177,3 +1185,90 @@ def test_bagging_without_support_metadata_routing(model):
     metadata routing."""
     model = clone(model)
     model.fit(iris.data, iris.target)
+
+
+@pytest.mark.parametrize(
+    "array_namespace, device_name, dtype_name",
+    yield_namespace_device_dtype_combinations(),
+)
+@pytest.mark.parametrize(
+    "estimator, is_clf",
+    [
+        (
+            BaggingClassifier(
+                LogisticRegression(), n_estimators=3, max_features=0.7, random_state=0
+            ),
+            True,
+        ),
+        (
+            BaggingClassifier(RidgeClassifier(), n_estimators=3, random_state=0),
+            True,
+        ),
+        (
+            BaggingRegressor(Ridge(), n_estimators=3, max_features=0.7, random_state=0),
+            False,
+        ),
+    ],
+)
+def test_bagging_array_api(estimator, is_clf, array_namespace, device_name, dtype_name):
+    """Check BaggingClassifier and BaggingRegressor with array API inputs."""
+    xp, device = _array_api_for_tests(array_namespace, device_name, dtype_name)
+    rng = np.random.RandomState(0)
+    X_np = rng.randn(40, 6).astype(dtype_name)
+    y_np = rng.randint(0, 2, size=40) if is_clf else rng.randn(40).astype(dtype_name)
+
+    X_xp = xp.asarray(X_np, device=device)
+    y_xp = xp.asarray(y_np, device=device)
+
+    est_np = clone(estimator).fit(X_np, y_np)
+    with config_context(array_api_dispatch=True):
+        est_xp = clone(estimator).fit(X_xp, y_xp)
+        y_pred_xp = est_xp.predict(X_xp)
+        assert get_namespace(y_pred_xp)[0].__name__ == xp.__name__
+        assert array_device(y_pred_xp) == array_device(X_xp)
+
+    atol = _atol_for_type(dtype_name)
+    assert_allclose(
+        est_np.predict(X_np), move_to(y_pred_xp, xp=np, device="cpu"), atol=atol
+    )
+    if hasattr(est_np, "predict_proba"):
+        with config_context(array_api_dispatch=True):
+            proba_xp = est_xp.predict_proba(X_xp)
+        assert_allclose(
+            est_np.predict_proba(X_np),
+            move_to(proba_xp, xp=np, device="cpu"),
+            atol=atol,
+        )
+    if hasattr(est_np, "predict_log_proba"):
+        with config_context(array_api_dispatch=True):
+            log_proba_xp = est_xp.predict_log_proba(X_xp)
+        assert_allclose(
+            est_np.predict_log_proba(X_np),
+            move_to(log_proba_xp, xp=np, device="cpu"),
+            atol=atol,
+        )
+    if hasattr(est_np, "decision_function"):
+        with config_context(array_api_dispatch=True):
+            df_xp = est_xp.decision_function(X_xp)
+        assert_allclose(
+            est_np.decision_function(X_np),
+            move_to(df_xp, xp=np, device="cpu"),
+            atol=atol,
+        )
+
+
+def test_bagging_array_api_support_tag():
+    """Check that array_api_support reflects the wrapped estimator and oob_score."""
+    assert get_tags(BaggingClassifier(LogisticRegression())).array_api_support is True
+    assert (
+        get_tags(
+            BaggingClassifier(LogisticRegression(), oob_score=True)
+        ).array_api_support
+        is False
+    )
+    assert get_tags(BaggingClassifier()).array_api_support is False
+    assert get_tags(BaggingRegressor(Ridge())).array_api_support is True
+    assert (
+        get_tags(BaggingRegressor(Ridge(), oob_score=True)).array_api_support is False
+    )
+    assert get_tags(BaggingRegressor()).array_api_support is False

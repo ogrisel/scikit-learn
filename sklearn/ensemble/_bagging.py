@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import itertools
+import math
 import numbers
 from abc import ABCMeta, abstractmethod
 from functools import partial
@@ -18,6 +19,12 @@ from sklearn.ensemble._bootstrap import _get_n_samples_bootstrap
 from sklearn.metrics import accuracy_score, r2_score
 from sklearn.tree import BaseDecisionTree, DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.utils import _safe_indexing, check_random_state, column_or_1d
+from sklearn.utils._array_api import (
+    _convert_to_numpy,
+    get_namespace,
+    get_namespace_and_device,
+    move_to,
+)
 from sklearn.utils._mask import indices_to_mask
 from sklearn.utils._param_validation import HasMethods, Interval, RealNotInt
 from sklearn.utils._tags import get_tags
@@ -126,6 +133,12 @@ def _parallel_build_estimators(
     has_check_input = has_fit_parameter(ensemble.estimator_, "check_input")
     requires_feature_indexing = bootstrap_features or max_features != n_features
     consumes_sample_weight = _consumes_sample_weight(ensemble.estimator_)
+    xp, is_array_api, device = get_namespace_and_device(X)
+    sample_weight_np = (
+        _convert_to_numpy(sample_weight, xp=xp)
+        if is_array_api and sample_weight is not None
+        else sample_weight
+    )
 
     # Build estimators
     estimators = []
@@ -156,7 +169,7 @@ def _parallel_build_estimators(
             n_samples,
             max_features,
             max_samples,
-            sample_weight,
+            sample_weight_np,
         )
 
         fit_params_ = fit_params.copy()
@@ -167,8 +180,12 @@ def _parallel_build_estimators(
         if consumes_sample_weight:
             # Row sampling by setting sample_weight
             indices_as_sample_weight = np.bincount(indices, minlength=n_samples)
+            if is_array_api:
+                indices_as_sample_weight = xp.asarray(
+                    indices_as_sample_weight, dtype=X.dtype, device=device
+                )
             fit_params_["sample_weight"] = indices_as_sample_weight
-            X_ = X[:, features] if requires_feature_indexing else X
+            X_ = _safe_indexing(X, features, axis=1) if requires_feature_indexing else X
             estimator_fit(X_, y, **fit_params_)
         else:
             # Row sampling by indexing
@@ -176,7 +193,7 @@ def _parallel_build_estimators(
             X_ = _safe_indexing(X, indices)
             fit_params_ = _check_method_params(X, params=fit_params_, indices=indices)
             if requires_feature_indexing:
-                X_ = X_[:, features]
+                X_ = _safe_indexing(X_, features, axis=1)
             estimator_fit(X_, y_, **fit_params_)
 
         estimators.append(estimator)
@@ -195,17 +212,28 @@ def _parallel_predict_proba(
 ):
     """Private function used to compute (proba-)predictions within a job."""
     n_samples = X.shape[0]
-    proba = np.zeros((n_samples, n_classes))
+    xp, is_array_api, device = get_namespace_and_device(X)
+    if is_array_api:
+        proba = xp.zeros((n_samples, n_classes), dtype=X.dtype, device=device)
+    else:
+        proba = np.zeros((n_samples, n_classes))
 
     for estimator, features in zip(estimators, estimators_features):
+        X_sub = _safe_indexing(X, features, axis=1)
         if hasattr(estimator, "predict_proba"):
             proba_estimator = estimator.predict_proba(
-                X[:, features], **(predict_proba_params or {})
+                X_sub, **(predict_proba_params or {})
             )
 
-            if n_classes == len(estimator.classes_):
-                proba += proba_estimator
-
+            if n_classes == estimator.classes_.shape[0]:
+                proba = proba + proba_estimator
+            elif is_array_api:
+                class_mask = xp.astype(
+                    estimator.classes_[:, None]
+                    == xp.arange(n_classes, device=device)[None, :],
+                    proba.dtype,
+                )
+                proba = proba + proba_estimator @ class_mask
             else:
                 proba[:, estimator.classes_] += proba_estimator[
                     :, range(len(estimator.classes_))
@@ -213,10 +241,16 @@ def _parallel_predict_proba(
 
         else:
             # Resort to voting
-            predictions = estimator.predict(X[:, features], **(predict_params or {}))
-
-            for i in range(n_samples):
-                proba[i, predictions[i]] += 1
+            predictions = estimator.predict(X_sub, **(predict_params or {}))
+            if is_array_api:
+                proba = proba + xp.astype(
+                    predictions[:, None]
+                    == xp.arange(n_classes, device=device)[None, :],
+                    proba.dtype,
+                )
+            else:
+                for i in range(n_samples):
+                    proba[i, predictions[i]] += 1
 
     return proba
 
@@ -224,16 +258,37 @@ def _parallel_predict_proba(
 def _parallel_predict_log_proba(estimators, estimators_features, X, n_classes, params):
     """Private function used to compute log probabilities within a job."""
     n_samples = X.shape[0]
-    log_proba = np.empty((n_samples, n_classes))
-    log_proba.fill(-np.inf)
-    all_classes = np.arange(n_classes, dtype=int)
+    xp, is_array_api, device = get_namespace_and_device(X)
+    if is_array_api:
+        log_proba = xp.full(
+            (n_samples, n_classes), -xp.inf, dtype=X.dtype, device=device
+        )
+    else:
+        log_proba = np.empty((n_samples, n_classes))
+        log_proba.fill(-np.inf)
+        all_classes = np.arange(n_classes, dtype=int)
 
     for estimator, features in zip(estimators, estimators_features):
-        log_proba_estimator = estimator.predict_log_proba(X[:, features], **params)
+        log_proba_estimator = estimator.predict_log_proba(
+            _safe_indexing(X, features, axis=1), **params
+        )
 
-        if n_classes == len(estimator.classes_):
-            log_proba = np.logaddexp(log_proba, log_proba_estimator)
-
+        if n_classes == estimator.classes_.shape[0]:
+            log_proba = xp.logaddexp(log_proba, log_proba_estimator)
+        elif is_array_api:
+            class_mask = (
+                estimator.classes_[:, None]
+                == xp.arange(n_classes, device=device)[None, :]
+            )
+            full_est = xp.full(
+                (n_samples, n_classes), -xp.inf, dtype=log_proba.dtype, device=device
+            )
+            for idx in range(estimator.classes_.shape[0]):
+                col_mask = class_mask[idx : idx + 1, :]
+                full_est = xp.where(
+                    col_mask, log_proba_estimator[:, idx : idx + 1], full_est
+                )
+            log_proba = xp.logaddexp(log_proba, full_est)
         else:
             log_proba[:, estimator.classes_] = np.logaddexp(
                 log_proba[:, estimator.classes_],
@@ -249,7 +304,7 @@ def _parallel_predict_log_proba(estimators, estimators_features, X, n_classes, p
 def _parallel_decision_function(estimators, estimators_features, X, params):
     """Private function used to compute decisions within a job."""
     return sum(
-        estimator.decision_function(X[:, features], **params)
+        estimator.decision_function(_safe_indexing(X, features, axis=1), **params)
         for estimator, features in zip(estimators, estimators_features)
     )
 
@@ -257,7 +312,7 @@ def _parallel_decision_function(estimators, estimators_features, X, params):
 def _parallel_predict_regression(estimators, estimators_features, X, params):
     """Private function used to compute predictions within a job."""
     return sum(
-        estimator.predict(X[:, features], **params)
+        estimator.predict(_safe_indexing(X, features, axis=1), **params)
         for estimator, features in zip(estimators, estimators_features)
     )
 
@@ -679,8 +734,12 @@ class BaseBagging(BaseEnsemble, metaclass=ABCMeta):
 
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()
-        tags.input_tags.sparse = get_tags(self._get_estimator()).input_tags.sparse
-        tags.input_tags.allow_nan = get_tags(self._get_estimator()).input_tags.allow_nan
+        sub_estimator_tags = get_tags(self._get_estimator())
+        tags.input_tags.sparse = sub_estimator_tags.input_tags.sparse
+        tags.input_tags.allow_nan = sub_estimator_tags.input_tags.allow_nan
+        tags.array_api_support = (
+            sub_estimator_tags.array_api_support and not self.oob_score
+        )
         return tags
 
 
@@ -926,8 +985,12 @@ class BaggingClassifier(ClassifierMixin, BaseBagging):
     def _validate_y(self, y):
         y = column_or_1d(y, warn=True)
         check_classification_targets(y)
-        self.classes_, y = np.unique(y, return_inverse=True)
-        self.n_classes_ = len(self.classes_)
+        xp_y, is_array_api_y = get_namespace(y)
+        if is_array_api_y:
+            self.classes_, y = xp_y.unique_inverse(y)
+        else:
+            self.classes_, y = np.unique(y, return_inverse=True)
+        self.n_classes_ = self.classes_.shape[0]
 
         return y
 
@@ -963,7 +1026,12 @@ class BaggingClassifier(ClassifierMixin, BaseBagging):
         _raise_for_params(params, self, "predict")
 
         predicted_probabilitiy = self.predict_proba(X, **params)
-        return self.classes_.take((np.argmax(predicted_probabilitiy, axis=1)), axis=0)
+        xp, _, device = get_namespace_and_device(predicted_probabilitiy)
+        indices = xp.argmax(predicted_probabilitiy, axis=1)
+        xp_classes, _, device_classes = get_namespace_and_device(self.classes_)
+        if xp_classes is not xp or device_classes != device:
+            indices = move_to(indices, xp=xp_classes, device=device_classes)
+        return xp_classes.take(self.classes_, indices, axis=0)
 
     def predict_proba(self, X, **params):
         """Predict class probabilities for X.
@@ -1108,14 +1176,17 @@ class BaggingClassifier(ClassifierMixin, BaseBagging):
 
             # Reduce
             log_proba = all_log_proba[0]
+            xp, _ = get_namespace(log_proba)
 
             for j in range(1, len(all_log_proba)):
-                log_proba = np.logaddexp(log_proba, all_log_proba[j])
+                log_proba = xp.logaddexp(log_proba, all_log_proba[j])
 
-            log_proba -= np.log(self.n_estimators)
+            log_proba = log_proba - math.log(self.n_estimators)
 
         else:
-            log_proba = np.log(self.predict_proba(X, **params))
+            proba = self.predict_proba(X, **params)
+            xp, _ = get_namespace(proba)
+            log_proba = xp.log(proba)
 
         return log_proba
 
