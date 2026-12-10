@@ -468,8 +468,8 @@ def test_transform_target_regressor_metadata_routing_default_estimator():
         {"regressor": Ridge(), "transformer": StandardScaler()},
         {
             "regressor": Ridge(),
-            "func": lambda y: y * 2,
-            "inverse_func": lambda y: y / 2,
+            "func": lambda y: y + 1,
+            "inverse_func": lambda y: y - 1,
             "check_inverse": True,
         },
     ],
