@@ -1006,6 +1006,9 @@ PER_ESTIMATOR_XFAIL_CHECKS: dict[type, dict[str, str]] = {
         ),
     },
     ColumnTransformer: {
+        # Fails because StandardScaler, which gets wrapped by ColumnTransformer,
+        # supports array API but does not check the namespace in `transform`.
+        "check_array_api_same_namespace": "check_same_namespace not yet added",
         "check_estimators_empty_data_messages": "FIXME",
         "check_estimators_nan_inf": "FIXME",
         "check_estimator_sparse_array": "FIXME",

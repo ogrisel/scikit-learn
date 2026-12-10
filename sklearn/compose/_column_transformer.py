@@ -20,6 +20,7 @@ from sklearn.base import TransformerMixin, _fit_context, clone
 from sklearn.pipeline import _fit_transform_one, _name_estimators, _transform_one
 from sklearn.preprocessing import FunctionTransformer
 from sklearn.utils import Bunch
+from sklearn.utils._array_api import get_namespace, get_namespace_and_device
 from sklearn.utils._indexing import (
     _determine_key_type,
     _get_column_indices,
@@ -981,6 +982,9 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
         if not result:
             self._update_fitted_transformers([])
             # All transformers are None
+            xp, is_array_api, device = get_namespace_and_device(X)
+            if is_array_api:
+                return xp.zeros((n_samples, 0), dtype=X.dtype, device=device)
             return np.zeros((n_samples, 0))
 
         Xs, transformers = zip(*result)
@@ -1078,6 +1082,9 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
 
         if not Xs:
             # All transformers are None
+            xp, is_array_api, device = get_namespace_and_device(X)
+            if is_array_api:
+                return xp.zeros((n_samples, 0), dtype=X.dtype, device=device)
             return np.zeros((n_samples, 0))
 
         return self._hstack(list(Xs), n_samples=n_samples)
@@ -1144,6 +1151,9 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
 
                 return output
 
+            xp, is_array_api = get_namespace(*Xs)
+            if is_array_api:
+                return xp.concat(Xs, axis=1)
             return np.hstack(Xs)
 
     def _sk_visual_block_(self):
@@ -1251,6 +1261,14 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
                 for name, trans, _ in self.transformers
                 if trans not in {"passthrough", "drop"}
             )
+            tags.array_api_support = all(
+                get_tags(trans).array_api_support
+                for name, trans, _ in self.transformers
+                if trans not in {"passthrough", "drop"}
+            ) and (
+                self.remainder in {"passthrough", "drop"}
+                or get_tags(self.remainder).array_api_support
+            )
         except Exception:
             # If `transformers` does not comply with our API (list of tuples)
             # then it will fail. In this case, we assume that `sparse` is False
@@ -1263,6 +1281,7 @@ def _check_X(X):
     """Use check_array only when necessary, e.g. on lists and other non-array-likes."""
     if (
         (hasattr(X, "__array__") and hasattr(X, "shape"))
+        or hasattr(X, "__array_namespace__")
         or nw.dependencies.is_into_dataframe(X)
         or sparse.issparse(X)
     ):

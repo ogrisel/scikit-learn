@@ -24,6 +24,7 @@ from sklearn.feature_extraction import DictVectorizer
 from sklearn.feature_selection import VarianceThreshold
 from sklearn.preprocessing import (
     FunctionTransformer,
+    MinMaxScaler,
     Normalizer,
     OneHotEncoder,
     StandardScaler,
@@ -33,8 +34,17 @@ from sklearn.tests.metadata_routing_common import (
     _Registry,
     check_recorded_metadata,
 )
+from sklearn.utils import get_tags
+from sklearn.utils._array_api import (
+    _atol_for_type,
+    array_device,
+    get_namespace,
+    move_to,
+    yield_namespace_device_dtype_combinations,
+)
 from sklearn.utils._indexing import _safe_indexing
 from sklearn.utils._testing import (
+    _array_api_for_tests,
     _convert_container,
     assert_allclose_dense_sparse,
     assert_almost_equal,
@@ -2898,3 +2908,56 @@ def test_metadata_routing_with_remainder_no_error(remainder):
 
 # End of Metadata Routing Tests
 # =============================
+
+
+@pytest.mark.parametrize(
+    "array_namespace, device_name, dtype_name",
+    yield_namespace_device_dtype_combinations(),
+)
+@pytest.mark.parametrize("remainder", ["drop", "passthrough", MinMaxScaler()])
+def test_column_transformer_array_api(
+    array_namespace, device_name, dtype_name, remainder
+):
+    """Check ColumnTransformer with array API inputs."""
+    xp, device = _array_api_for_tests(array_namespace, device_name, dtype_name)
+    rng = np.random.RandomState(0)
+    X_np = rng.randn(20, 4).astype(dtype_name)
+    X_xp = xp.asarray(X_np, device=device)
+
+    ct = ColumnTransformer(
+        [("scaler", StandardScaler(), [0, 1]), ("pass", "passthrough", [2])],
+        remainder=remainder,
+    )
+    assert get_tags(ct).array_api_support is True
+
+    X_trans_np = ct.fit_transform(X_np)
+    with config_context(array_api_dispatch=True):
+        ct_xp = clone(ct)
+        X_trans_xp = ct_xp.fit_transform(X_xp)
+        assert get_namespace(X_trans_xp)[0].__name__ == xp.__name__
+        assert array_device(X_trans_xp) == array_device(X_xp)
+        X_trans_xp2 = ct_xp.transform(X_xp)
+        assert get_namespace(X_trans_xp2)[0].__name__ == xp.__name__
+
+    atol = _atol_for_type(dtype_name)
+    assert_allclose(X_trans_np, move_to(X_trans_xp, xp=np, device="cpu"), atol=atol)
+    assert_allclose(X_trans_np, move_to(X_trans_xp2, xp=np, device="cpu"), atol=atol)
+
+
+def test_column_transformer_array_api_support_tag():
+    """Check that ColumnTransformer.array_api_support reflects its transformers."""
+    ct_true = ColumnTransformer(
+        [("s", StandardScaler(), [0]), ("p", "passthrough", [1]), ("d", "drop", [2])],
+        remainder="passthrough",
+    )
+    assert get_tags(ct_true).array_api_support is True
+
+    ct_false = ColumnTransformer(
+        [("s", StandardScaler(), [0]), ("ohe", OneHotEncoder(), [1])]
+    )
+    assert get_tags(ct_false).array_api_support is False
+
+    ct_rem_false = ColumnTransformer(
+        [("s", StandardScaler(), [0])], remainder=OneHotEncoder()
+    )
+    assert get_tags(ct_rem_false).array_api_support is False
