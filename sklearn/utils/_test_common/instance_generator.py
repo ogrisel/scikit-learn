@@ -1028,6 +1028,10 @@ PER_ESTIMATOR_XFAIL_CHECKS: dict[type, dict[str, str]] = {
         "check_dont_overwrite_parameters": "FIXME",
     },
     FixedThresholdClassifier: {
+        # The namespace error is raised by the inner estimator and is not
+        # rewritten to mention FixedThresholdClassifier. This xfail can be
+        # removed once #35674 is merged.
+        "check_array_api_same_namespace": "check_same_namespace not yet added",
         "check_classifiers_train": "Threshold at probability 0.5 does not hold",
         "check_sample_weight_equivalence_on_dense_data": (
             "Due to the cross-validation and sample ordering, removing a sample"
@@ -1391,6 +1395,10 @@ PER_ESTIMATOR_XFAIL_CHECKS: dict[type, dict[str, str]] = {
         ),
     },
     TunedThresholdClassifierCV: {
+        # The namespace error is raised by the inner estimator and is not
+        # rewritten to mention TunedThresholdClassifierCV. This xfail can be
+        # removed once #35674 is merged.
+        "check_array_api_same_namespace": "check_same_namespace not yet added",
         "check_classifiers_train": "Threshold at probability 0.5 does not hold",
         "check_sample_weight_equivalence_on_dense_data": (
             "Due to the cross-validation and sample ordering, removing a sample"

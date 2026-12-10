@@ -68,6 +68,7 @@ from sklearn.metrics.cluster import (
     rand_score,
     v_measure_score,
 )
+from sklearn.utils._array_api import get_namespace, get_namespace_and_device, move_to
 from sklearn.utils._metadata_requests import MethodMetadataRequest
 from sklearn.utils._param_validation import (
     HasMethods,
@@ -1056,14 +1057,22 @@ def check_scoring(estimator=None, scoring=None, *, allow_none=False, raise_exc=T
 
 def _threshold_scores_to_class_labels(y_score, threshold, classes, pos_label):
     """Threshold `y_score` and return the associated class labels."""
+    xp_score, _, device_score = get_namespace_and_device(y_score)
+    xp_classes, _, device_classes = get_namespace_and_device(classes)
     if pos_label is None:
-        map_thresholded_score_to_label = np.array([0, 1])
+        neg_label_idx, pos_label_idx = 0, 1
     else:
-        pos_label_idx = np.flatnonzero(classes == pos_label)[0]
-        neg_label_idx = np.flatnonzero(classes != pos_label)[0]
-        map_thresholded_score_to_label = np.array([neg_label_idx, pos_label_idx])
+        pos_label_idx = int(xp_classes.nonzero(classes == pos_label)[0][0])
+        neg_label_idx = int(xp_classes.nonzero(classes != pos_label)[0][0])
 
-    return classes[map_thresholded_score_to_label[(y_score >= threshold).astype(int)]]
+    indices = xp_score.where(
+        y_score >= float(threshold),
+        xp_score.asarray(pos_label_idx, dtype=xp_score.int64, device=device_score),
+        xp_score.asarray(neg_label_idx, dtype=xp_score.int64, device=device_score),
+    )
+    if xp_classes is not xp_score or device_classes != device_score:
+        indices = move_to(indices, xp=xp_classes, device=device_classes)
+    return xp_classes.take(classes, indices, axis=0)
 
 
 class _CurveScorer(_BaseScorer):
@@ -1150,10 +1159,11 @@ class _CurveScorer(_BaseScorer):
             estimator, self._response_method, X, pos_label=pos_label
         )
 
+        xp, _ = get_namespace(y_score)
         scoring_kwargs = {**self._kwargs, **kwargs}
         if isinstance(self._thresholds, Integral):
             potential_thresholds = np.linspace(
-                np.min(y_score), np.max(y_score), self._thresholds
+                float(xp.min(y_score)), float(xp.max(y_score)), self._thresholds
             )
         else:
             potential_thresholds = np.asarray(self._thresholds)

@@ -292,9 +292,10 @@ def _get_response_values_binary(
         raise ValueError(
             classification_error + f" Got {estimator.__class__.__name__} instead."
         )
-    elif len(estimator.classes_) != 2:
+    elif estimator.classes_.shape[0] != 2:
         raise ValueError(
-            classification_error + f" Got {len(estimator.classes_)} classes instead."
+            classification_error
+            + f" Got {estimator.classes_.shape[0]} classes instead."
         )
 
     if response_method == "auto":
