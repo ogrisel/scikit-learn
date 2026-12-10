@@ -8,10 +8,19 @@ from sklearn.base import BaseEstimator, TransformerMixin, clone
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.datasets import make_regression
 from sklearn.dummy import DummyRegressor
-from sklearn.linear_model import LinearRegression, OrthogonalMatchingPursuit
+from sklearn.linear_model import LinearRegression, OrthogonalMatchingPursuit, Ridge
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import FunctionTransformer, StandardScaler
-from sklearn.utils._testing import assert_allclose
+from sklearn.preprocessing import FunctionTransformer, RobustScaler, StandardScaler
+from sklearn.utils import get_tags
+from sklearn.utils._array_api import (
+    _atol_for_type,
+    array_device,
+    get_namespace,
+    move_to,
+    yield_namespace_device_dtype_combinations,
+)
+from sklearn.utils._testing import _array_api_for_tests, assert_allclose
+from sklearn.utils.estimator_checks import check_array_api_input_and_values
 
 friedman = datasets.make_friedman1(random_state=0)
 
@@ -446,3 +455,85 @@ def test_transform_target_regressor_metadata_routing_default_estimator():
     X, y = make_regression()
     ttr = TransformedTargetRegressor()
     ttr.fit(X, y, sample_weight=np.ones(shape=(X.shape[0],)))
+
+
+@pytest.mark.parametrize(
+    "array_namespace, device_name, dtype_name",
+    yield_namespace_device_dtype_combinations(),
+)
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"regressor": Ridge()},
+        {"regressor": Ridge(), "transformer": StandardScaler()},
+        {
+            "regressor": Ridge(),
+            "func": lambda y: y * 2,
+            "inverse_func": lambda y: y / 2,
+            "check_inverse": True,
+        },
+    ],
+)
+def test_transformed_target_regressor_array_api(
+    array_namespace, device_name, dtype_name, kwargs
+):
+    """Check TransformedTargetRegressor with array API inputs."""
+    est = TransformedTargetRegressor(**kwargs)
+    check_array_api_input_and_values(
+        "TransformedTargetRegressor",
+        est,
+        array_namespace,
+        device_name=device_name,
+        dtype_name=dtype_name,
+    )
+
+
+@pytest.mark.parametrize(
+    "array_namespace, device_name, dtype_name",
+    yield_namespace_device_dtype_combinations(),
+)
+def test_transformed_target_regressor_array_api_mixed_inputs(
+    array_namespace, device_name, dtype_name
+):
+    """Check mixed inputs (array API X with NumPy y)."""
+    xp, device = _array_api_for_tests(array_namespace, device_name, dtype_name)
+    X_np, y_np = make_regression(n_samples=30, n_features=5, random_state=0)
+    X_np = X_np.astype(dtype_name)
+    y_np = y_np.astype(dtype_name)
+    X_xp = xp.asarray(X_np, device=device)
+
+    est = TransformedTargetRegressor(regressor=Ridge(), transformer=StandardScaler())
+    y_pred_np = clone(est).fit(X_np, y_np).predict(X_np)
+
+    with config_context(array_api_dispatch=True):
+        est_xp = clone(est).fit(X_xp, y_np)
+        y_pred_xp = est_xp.predict(X_xp)
+        assert get_namespace(y_pred_xp)[0].__name__ == xp.__name__
+        assert array_device(y_pred_xp) == array_device(X_xp)
+
+    assert_allclose(
+        y_pred_np,
+        move_to(y_pred_xp, xp=np, device="cpu"),
+        atol=_atol_for_type(dtype_name),
+    )
+
+
+def test_transformed_target_regressor_array_api_support_tag():
+    """Check that array_api_support reflects regressor and transformer."""
+    assert get_tags(TransformedTargetRegressor()).array_api_support is False
+    assert (
+        get_tags(TransformedTargetRegressor(regressor=Ridge())).array_api_support
+        is True
+    )
+    assert (
+        get_tags(
+            TransformedTargetRegressor(regressor=Ridge(), transformer=StandardScaler())
+        ).array_api_support
+        is True
+    )
+    assert (
+        get_tags(
+            TransformedTargetRegressor(regressor=Ridge(), transformer=RobustScaler())
+        ).array_api_support
+        is False
+    )

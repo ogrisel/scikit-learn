@@ -3,13 +3,17 @@
 
 import warnings
 
-import numpy as np
-
 from sklearn.base import BaseEstimator, RegressorMixin, _fit_context, clone
 from sklearn.exceptions import NotFittedError
 from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import FunctionTransformer
 from sklearn.utils import _safe_indexing, check_array
+from sklearn.utils._array_api import (
+    get_namespace,
+    get_namespace_and_device,
+    move_to,
+    xpx,
+)
 from sklearn.utils._metadata_requests import (
     MetadataRouter,
     MethodMapping,
@@ -204,7 +208,10 @@ class TransformedTargetRegressor(RegressorMixin, BaseEstimator):
             idx_selected = slice(None, None, max(1, y.shape[0] // 10))
             y_sel = _safe_indexing(y, idx_selected)
             y_sel_t = self.transformer_.transform(y_sel)
-            if not np.allclose(y_sel, self.transformer_.inverse_transform(y_sel_t)):
+            xp, _ = get_namespace(y_sel)
+            if not bool(
+                xp.all(xpx.isclose(y_sel, self.transformer_.inverse_transform(y_sel_t)))
+            ):
                 warnings.warn(
                     (
                         "The provided functions or transformer are"
@@ -266,10 +273,14 @@ class TransformedTargetRegressor(RegressorMixin, BaseEstimator):
         # similar shape at predict
         self._training_dim = y.ndim
 
+        xp, is_array_api, device = get_namespace_and_device(X)
+        if is_array_api:
+            y = move_to(y, xp=xp, device=device)
+
         # transformers are designed to modify X which is 2d dimensional, we
         # need to modify y accordingly.
         if y.ndim == 1:
-            y_2d = y.reshape(-1, 1)
+            y_2d = xp.reshape(y, (-1, 1))
         else:
             y_2d = y
         self._fit_transformer(y_2d)
@@ -280,7 +291,7 @@ class TransformedTargetRegressor(RegressorMixin, BaseEstimator):
         # is set to True. Therefore, we need to check the number of dimension
         # first.
         if y_trans.ndim == 2 and y_trans.shape[1] == 1 and self._training_dim == 1:
-            y_trans = y_trans.squeeze(axis=1)
+            y_trans = xp.squeeze(y_trans, axis=1)
 
         self.regressor_ = self._get_regressor(get_clone=True)
         if _routing_enabled():
@@ -329,8 +340,9 @@ class TransformedTargetRegressor(RegressorMixin, BaseEstimator):
             routed_params = _manual_routing({"regressor": {"predict": predict_params}})
 
         pred = self.regressor_.predict(X, **routed_params.regressor.predict)
+        xp, _ = get_namespace(pred)
         if pred.ndim == 1:
-            pred_trans = self.transformer_.inverse_transform(pred.reshape(-1, 1))
+            pred_trans = self.transformer_.inverse_transform(xp.reshape(pred, (-1, 1)))
         else:
             pred_trans = self.transformer_.inverse_transform(pred)
         if (
@@ -338,7 +350,7 @@ class TransformedTargetRegressor(RegressorMixin, BaseEstimator):
             and pred_trans.ndim == 2
             and pred_trans.shape[1] == 1
         ):
-            pred_trans = pred_trans.squeeze(axis=1)
+            pred_trans = xp.squeeze(pred_trans, axis=1)
 
         return pred_trans
 
@@ -348,6 +360,9 @@ class TransformedTargetRegressor(RegressorMixin, BaseEstimator):
         tags.regressor_tags.poor_score = True
         tags.input_tags.sparse = get_tags(regressor).input_tags.sparse
         tags.target_tags.multi_output = get_tags(regressor).target_tags.multi_output
+        tags.array_api_support = get_tags(regressor).array_api_support and (
+            self.transformer is None or get_tags(self.transformer).array_api_support
+        )
         return tags
 
     @property
