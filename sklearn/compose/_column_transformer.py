@@ -1149,10 +1149,8 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
 
                 return output
 
-            xp, is_array_api = get_namespace(*Xs)
-            if is_array_api:
-                return xp.concat(Xs, axis=1)
-            return np.hstack(Xs)
+            xp, _ = get_namespace(*Xs)
+            return xp.concat(Xs, axis=1)
 
     def _sk_visual_block_(self):
         # We can find remainder and its column only when it's fitted
