@@ -24,7 +24,14 @@ from sklearn.base import (
 from sklearn.ensemble._base import _BaseHeterogeneousEnsemble, _fit_single_estimator
 from sklearn.exceptions import NotFittedError
 from sklearn.preprocessing import LabelEncoder
-from sklearn.utils import Bunch
+from sklearn.utils import Bunch, get_tags
+from sklearn.utils._array_api import (
+    _average,
+    _max_precision_float_dtype,
+    get_namespace,
+    get_namespace_and_device,
+    move_to,
+)
 from sklearn.utils._param_validation import StrOptions
 from sklearn.utils._repr_html.estimator import _VisualBlock
 from sklearn.utils.metadata_routing import (
@@ -73,7 +80,23 @@ class _BaseVoting(TransformerMixin, _BaseHeterogeneousEnsemble):
 
     def _predict(self, X):
         """Collect results from clf.predict calls."""
-        return np.asarray([est.predict(X) for est in self.estimators_]).T
+        preds = [est.predict(X) for est in self.estimators_]
+        xp, is_array_api = get_namespace(*preds)
+        if is_array_api:
+            return xp.stack(preds, axis=1)
+        return np.asarray(preds).T
+
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        try:
+            tags.array_api_support = all(
+                get_tags(est).array_api_support
+                for _, est in self.estimators
+                if est != "drop"
+            )
+        except Exception:
+            pass  # pragma: no cover
+        return tags
 
     @abstractmethod
     def fit(self, X, y, **fit_params):
@@ -409,23 +432,48 @@ class VotingClassifier(ClassifierMixin, _BaseVoting):
         """
         check_is_fitted(self)
         if self.voting == "soft":
-            maj = np.argmax(self.predict_proba(X), axis=1)
+            probas = self.predict_proba(X)
+            xp, _, device = get_namespace_and_device(probas)
+            maj = xp.argmax(probas, axis=1)
 
         else:  # 'hard' voting
             predictions = self._predict(X)
-            maj = np.apply_along_axis(
-                lambda x: np.argmax(np.bincount(x, weights=self._weights_not_none)),
-                axis=1,
-                arr=predictions,
-            )
+            xp, is_array_api, device = get_namespace_and_device(predictions)
+            if is_array_api:
+                n_classes = self.classes_.shape[0]
+                class_indices = xp.arange(n_classes, device=device)
+                one_hot = xp.astype(
+                    predictions[:, :, None] == class_indices[None, None, :],
+                    _max_precision_float_dtype(xp, device),
+                )
+                weights = self._weights_not_none
+                if weights is not None:
+                    w = xp.asarray(weights, dtype=one_hot.dtype, device=device)
+                    counts = xp.sum(one_hot * w[None, :, None], axis=1)
+                else:
+                    counts = xp.sum(one_hot, axis=1)
+                maj = xp.argmax(counts, axis=1)
+            else:
+                maj = np.apply_along_axis(
+                    lambda x: np.argmax(np.bincount(x, weights=self._weights_not_none)),
+                    axis=1,
+                    arr=predictions,
+                )
 
+        xp_classes, _, device_classes = get_namespace_and_device(self.classes_)
+        if xp_classes is not xp or device_classes != device:
+            maj = move_to(maj, xp=xp_classes, device=device_classes)
         maj = self.le_.inverse_transform(maj)
 
         return maj
 
     def _collect_probas(self, X):
         """Collect results from clf.predict calls."""
-        return np.asarray([clf.predict_proba(X) for clf in self.estimators_])
+        probas = [clf.predict_proba(X) for clf in self.estimators_]
+        xp, is_array_api = get_namespace(*probas)
+        if is_array_api:
+            return xp.stack(probas, axis=0)
+        return np.asarray(probas)
 
     def _check_voting(self):
         if self.voting == "hard":
@@ -449,10 +497,17 @@ class VotingClassifier(ClassifierMixin, _BaseVoting):
             Weighted average probability for each class per sample.
         """
         check_is_fitted(self)
-        avg = np.average(
-            self._collect_probas(X), axis=0, weights=self._weights_not_none
-        )
-        return avg
+        probas = self._collect_probas(X)
+        xp, is_array_api, device = get_namespace_and_device(probas)
+        weights = self._weights_not_none
+        if is_array_api:
+            weights_xp = (
+                None
+                if weights is None
+                else xp.asarray(weights, dtype=probas.dtype, device=device)
+            )
+            return _average(probas, axis=0, weights=weights_xp, xp=xp)
+        return np.average(probas, axis=0, weights=weights)
 
     def transform(self, X):
         """Return class labels or probabilities for X for each estimator.
@@ -481,6 +536,11 @@ class VotingClassifier(ClassifierMixin, _BaseVoting):
             probas = self._collect_probas(X)
             if not self.flatten_transform:
                 return probas
+            xp, is_array_api = get_namespace(probas)
+            if is_array_api:
+                return xp.concat(
+                    [probas[i, :, :] for i in range(probas.shape[0])], axis=1
+                )
             return np.hstack(probas)
 
         else:
@@ -672,7 +732,17 @@ class VotingRegressor(RegressorMixin, _BaseVoting):
             The predicted values.
         """
         check_is_fitted(self)
-        return np.average(self._predict(X), axis=1, weights=self._weights_not_none)
+        preds = self._predict(X)
+        xp, is_array_api, device = get_namespace_and_device(preds)
+        weights = self._weights_not_none
+        if is_array_api:
+            weights_xp = (
+                None
+                if weights is None
+                else xp.asarray(weights, dtype=preds.dtype, device=device)
+            )
+            return _average(preds, axis=1, weights=weights_xp, xp=xp)
+        return np.average(preds, axis=1, weights=weights)
 
     def transform(self, X):
         """Return predictions for X for each estimator.

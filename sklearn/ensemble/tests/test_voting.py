@@ -18,7 +18,7 @@ from sklearn.ensemble import (
     VotingRegressor,
 )
 from sklearn.exceptions import NotFittedError
-from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
 from sklearn.model_selection import GridSearchCV, cross_val_score, train_test_split
 from sklearn.multiclass import OneVsRestClassifier
 from sklearn.naive_bayes import GaussianNB
@@ -32,12 +32,15 @@ from sklearn.tests.metadata_routing_common import (
     check_recorded_metadata,
 )
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
+from sklearn.utils import get_tags
+from sklearn.utils._array_api import yield_namespace_device_dtype_combinations
 from sklearn.utils._testing import (
     assert_almost_equal,
     assert_array_almost_equal,
     assert_array_equal,
     skip_if_use_threading_backend_with_high_parallelism,
 )
+from sklearn.utils.estimator_checks import check_array_api_input_and_values
 
 # Load datasets
 iris = datasets.load_iris()
@@ -796,3 +799,71 @@ def test_metadata_routing_error_for_voting_estimators(Estimator, Child):
 
 # End of Metadata Routing Tests
 # =============================
+
+
+@pytest.mark.parametrize(
+    "array_namespace, device_name, dtype_name",
+    yield_namespace_device_dtype_combinations(),
+)
+@pytest.mark.parametrize(
+    "estimator",
+    [
+        VotingClassifier(
+            [("lr", LogisticRegression()), ("nb", GaussianNB())], voting="soft"
+        ),
+        VotingClassifier(
+            [("lr", LogisticRegression()), ("nb", GaussianNB())],
+            voting="soft",
+            weights=[2.0, 1.0],
+        ),
+        VotingClassifier(
+            [("lr", LogisticRegression()), ("nb", GaussianNB())], voting="hard"
+        ),
+        VotingClassifier(
+            [("lr", LogisticRegression()), ("nb", GaussianNB())],
+            voting="hard",
+            weights=[2.0, 1.0],
+        ),
+        VotingRegressor([("r1", Ridge()), ("r2", Ridge(alpha=3.0))]),
+        VotingRegressor(
+            [("r1", Ridge()), ("r2", Ridge(alpha=3.0))], weights=[2.0, 1.0]
+        ),
+    ],
+)
+def test_voting_array_api(estimator, array_namespace, device_name, dtype_name):
+    """Check VotingClassifier and VotingRegressor with array API inputs."""
+    check_array_api_input_and_values(
+        type(estimator).__name__,
+        estimator,
+        array_namespace,
+        device_name=device_name,
+        dtype_name=dtype_name,
+    )
+
+
+def test_voting_array_api_support_tag():
+    """Check that array_api_support reflects the wrapped estimators."""
+    assert (
+        get_tags(
+            VotingClassifier([("lr", LogisticRegression()), ("nb", GaussianNB())])
+        ).array_api_support
+        is True
+    )
+    assert (
+        get_tags(
+            VotingClassifier([("lr", LogisticRegression()), ("svc", SVC())])
+        ).array_api_support
+        is False
+    )
+    assert (
+        get_tags(
+            VotingRegressor([("r1", Ridge()), ("r2", Ridge(alpha=2.0))])
+        ).array_api_support
+        is True
+    )
+    assert (
+        get_tags(
+            VotingRegressor([("r1", Ridge()), ("lr", LinearRegression())])
+        ).array_api_support
+        is False
+    )
