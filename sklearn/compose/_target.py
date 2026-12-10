@@ -193,7 +193,7 @@ class TransformedTargetRegressor(RegressorMixin, BaseEstimator):
                 func=self.func,
                 inverse_func=self.inverse_func,
                 validate=True,
-                check_inverse=self.check_inverse,
+                check_inverse=False,
             )
             # We are transforming the target here and not the features, so we set the
             # output of FunctionTransformer() to be a numpy array (default) and to not
@@ -208,10 +208,13 @@ class TransformedTargetRegressor(RegressorMixin, BaseEstimator):
             idx_selected = slice(None, None, max(1, y.shape[0] // 10))
             y_sel = _safe_indexing(y, idx_selected)
             y_sel_t = self.transformer_.transform(y_sel)
-            xp, _ = get_namespace(y_sel)
-            if not bool(
-                xp.all(xpx.isclose(y_sel, self.transformer_.inverse_transform(y_sel_t)))
+            y_sel_inv = self.transformer_.inverse_transform(y_sel_t)
+            xp, _ = get_namespace(y_sel, y_sel_inv)
+            if y_sel.dtype != y_sel_inv.dtype and xp.isdtype(
+                y_sel_inv.dtype, "real floating"
             ):
+                y_sel = xp.astype(y_sel, y_sel_inv.dtype)
+            if not bool(xp.all(xpx.isclose(y_sel, y_sel_inv))):
                 warnings.warn(
                     (
                         "The provided functions or transformer are"
